@@ -31,6 +31,12 @@ python3 -B "$HOME/.agents/skills/antigravity/scripts/chat_mode.py" setup
 
 然后在新开的 Codex 聊天里发一次 `启用 Antigravity`，之后直接发消息。绑定只对该本地聊天生效，重新打开仍可续聊。输入 `退出 Antigravity` 即可切回 Codex。上述安装命令会在用户级 Codex 指令中加入一个单独的会话模式区块。
 
+### 图片与附件
+
+在 Codex 消息中附上本地图片或文档后，桥接会把文件复制到该消息的持久附件目录，将路径、大小和 SHA-256 随正文传给 Antigravity，由它通过 `read_file` 读取。同一台 Mac 上的工作目录之外也可读取，原临时文件在消息发出后被清理不会影响后续读取。
+
+调用桥接时，可对每个文件追加 `--attach <绝对路径>`。纯文本消息无需附加参数。远程 URL、只有 Base64 的内嵌图片需要先保存为本地文件；直接把 Base64 图片写进 Markdown 只会传输文本。
+
 ## 用法
 
 | 输入 | 行为 |

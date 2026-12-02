@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Pass Codex requests to Antigravity's native agentapi from a Sidecar."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,37 @@ def read_body():
     if not body.strip() or len(body) > MAX_BODY or "\0" in body:
         raise ValueError(f"请通过 stdin 提供 1–{MAX_BODY} 字的请求正文。")
     return body
+
+
+def prepare_attachments(paths, destination):
+    attachments = []
+    for value in paths:
+        source = Path(value).expanduser().resolve()
+        if not source.is_file():
+            raise ValueError(f"附件不存在或不是普通文件：{source}。")
+        if source.stat().st_size > 50 * 1024 * 1024:
+            raise ValueError(f"附件超过 50 MiB 限制：{source}。")
+        destination.mkdir(mode=0o700, parents=True, exist_ok=True)
+        saved = destination / source.name
+        if saved.exists():
+            raise ValueError(f"本轮附件名称重复：{source.name}。")
+        content = source.read_bytes()
+        saved.write_bytes(content)
+        saved.chmod(0o600)
+        attachments.append({"name": source.name, "path": str(saved),
+                            "size": len(content), "sha256": hashlib.sha256(content).hexdigest()})
+    return attachments
+
+
+def attachment_prompt(body, attachments):
+    if not attachments:
+        return body
+    listing = "\n".join(
+        f"- {item['name']}：{item['path']}（{item['size']} 字节，SHA-256 {item['sha256']}）"
+        for item in attachments)
+    return (f"{body.rstrip()}\n\n<Codex 附件>\n以下文件已随消息提供，请使用 read_file 等工具实际读取；"
+            "图片需要视觉识别，文档需要读取内容，不得仅根据文件名或路径猜测。\n"
+            f"{listing}\n</Codex 附件>")
 
 
 def current_thread():
@@ -121,6 +153,8 @@ def send(args):
         if number > 999999:
             raise ValueError("当前聊天的消息序号已用完。")
         stage = f"message-{number:06d}"
+        attachments = prepare_attachments(args.attach, channel / f"{stage}.attachments")
+        body = attachment_prompt(body, attachments)
         task_id = task_id or str(uuid.uuid4())
         task = {"task_id": task_id, "task_owner": task_owner}
         snapshot = task_state.prepare(task_path(args.state, channel, task), task_id, route, args.mode, body)
@@ -131,6 +165,7 @@ def send(args):
             "title": "Codex → Antigravity",
             "body": body,
             "prompt": prompt,
+            "attachments": attachments,
             "conversation_id": conversation_id,
             "project_id": route.id,
             "workspace": str(route.workspace),
@@ -344,6 +379,7 @@ def main():
     mode.add_argument("--reopen", action="store_true")
     sending.add_argument("--mode", choices=("ask", "plan", "review"), default="ask")
     sending.add_argument("--task")
+    sending.add_argument("--attach", action="append", default=[])
     commands.add_parser("context").add_argument("--update", action="store_true")
     commands.add_parser("stop")
     receiving = commands.add_parser("receive")
