@@ -13,6 +13,10 @@ On first installation or after moving the Skill, run `python3 -B <absolute-bridg
 
 Strip the invocation and one recognized plain-language command. Preserve the remaining user text and paragraph breaks. Pass it to the indicated command through stdin with literal shell quoting. For a command that requires a message, ask for it if absent.
 
+For an image or document attached to the current user turn, find the local path in the turn's `Files mentioned by the user` or `<image ... path="...">` metadata. Pass each file with `--attach <absolute-path>` on the `send` command, in addition to sending the message through stdin. Resolve a `@-mention` through its supplied resource metadata rather than guessing its location. If an attachment has only a remote URL or an inline data URL and the task needs its local contents, save it to a file in the workspace first. If no readable local file is available, report that specific attachment instead of claiming it was transferred. Keep the original message intact.
+
+The bridge copies attachments to a persistent per-message directory, adds their paths, sizes and SHA-256 hashes to the prompt, and asks Antigravity to read the files. Verify that the reply actually discusses the attachment contents. Plain Markdown `data:` image URLs are text in this transport and do not establish visual delivery. The current `agentapi` path uses local file access rather than native conversation attachments.
+
 | User input | Bridge command |
 | --- | --- |
 | `$antigravity 消息` | `send` |

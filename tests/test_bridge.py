@@ -136,6 +136,33 @@ class BridgeTest(unittest.TestCase):
         thread, stage = ticket.split("/")
         return json.loads((self.state / thread / f"{stage}.{name}.json").read_text())
 
+    def test_attachments_are_copied_and_described_in_the_request(self):
+        self.run_bridge("setup")
+        source = self.root / "codex-clipboard.png"
+        source.write_bytes(b"fixture image bytes")
+        missing = self.run_bridge("send", "--attach", str(self.root / "missing.png"),
+                                  body="Inspect this image", check=False)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertEqual(list(self.state.glob("*/*.request.json")), [])
+
+        ticket = self.run_bridge("send", "--attach", str(source), body="Inspect this image").stdout.strip()
+        request = self.record(ticket, "request")
+        saved = Path(request["attachments"][0]["path"])
+        self.assertTrue(saved.is_file())
+        self.assertEqual(saved.read_bytes(), source.read_bytes())
+        self.assertEqual(request["attachments"][0]["name"], source.name)
+        self.assertEqual(request["attachments"][0]["size"], source.stat().st_size)
+        self.assertEqual(request["attachments"][0]["sha256"],
+                         __import__("hashlib").sha256(source.read_bytes()).hexdigest())
+        self.assertIn(str(saved), request["prompt"])
+        self.assertNotIn(str(source), request["prompt"])
+
+        source.unlink()
+        self.serve(0)
+        calls = [json.loads(line) for line in (self.app / "calls.jsonl").read_text().splitlines()]
+        self.assertIn(str(saved), calls[0][-1])
+        self.assertEqual(self.run_bridge("receive", ticket).stdout, REPLY)
+
     def test_setup_preserves_other_settings_and_requires_matching_folder(self):
         missing = self.run_bridge("send", body="hello", check=False)
         self.assertNotEqual(missing.returncode, 0)
