@@ -51,6 +51,18 @@ def prepare_attachments(paths, destination):
     return attachments
 
 
+def relay_prompt(body, attachments):
+    text = attachment_prompt(body, attachments)
+    return (f"{text}\n\n<Codex 交互约定>\n"
+            "你正在通过本地消息桥接与 Codex 用户对话，用户看不到 Antigravity 的交互控件。"
+            "需要用户回答或选择时，用普通文本列出问题、选项和必要背景，然后结束当前轮，"
+            "等待用户在 Codex 的下一条消息中回答后再继续。"
+            "不要调用 ask_question 或其他会阻塞等待交互控件的工具。"
+            "若必须由用户在 Antigravity 桌面端批准或操作，请在答复中明确说明具体阻塞和操作步骤，然后结束当前轮。"
+            "最终答复需包含用户需要知道的结论、进度、产物路径和未解决事项，不得只回复“已完成”或“已调用工具”。\n"
+            "</Codex 交互约定>")
+
+
 def attachment_prompt(body, attachments):
     if not attachments:
         return body
@@ -154,7 +166,7 @@ def send(args):
             raise ValueError("当前聊天的消息序号已用完。")
         stage = f"message-{number:06d}"
         attachments = prepare_attachments(args.attach, channel / f"{stage}.attachments")
-        body = attachment_prompt(body, attachments)
+        body = relay_prompt(body, attachments)
         task_id = task_id or str(uuid.uuid4())
         task = {"task_id": task_id, "task_owner": task_owner}
         snapshot = task_state.prepare(task_path(args.state, channel, task), task_id, route, args.mode, body)

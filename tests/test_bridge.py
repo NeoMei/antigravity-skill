@@ -163,6 +163,15 @@ class BridgeTest(unittest.TestCase):
         self.assertIn(str(saved), calls[0][-1])
         self.assertEqual(self.run_bridge("receive", ticket).stdout, REPLY)
 
+    def test_requests_use_text_questions_and_wait_for_the_next_message(self):
+        self.run_bridge("setup")
+        ticket = self.run_bridge("send", body="Start the design review").stdout.strip()
+        prompt = self.record(ticket, "request")["prompt"]
+        self.assertIn("需要用户回答或选择时，用普通文本列出问题、选项和必要背景", prompt)
+        self.assertIn("然后结束当前轮", prompt)
+        self.assertIn("等待用户在 Codex 的下一条消息中回答", prompt)
+        self.assertIn("不要调用 ask_question 或其他会阻塞等待交互控件的工具", prompt)
+
     def test_setup_preserves_other_settings_and_requires_matching_folder(self):
         missing = self.run_bridge("send", body="hello", check=False)
         self.assertNotEqual(missing.returncode, 0)
@@ -249,7 +258,7 @@ class BridgeTest(unittest.TestCase):
         self.assertFalse((self.state / self.thread / "message-000003.receipt.json").exists())
         self.serve(1)
         self.assertEqual(self.run_bridge("receive", other, cwd=self.workspaces[1]).stdout, REPLY)
-        self.assertEqual(self.record(other, "request")["prompt"], "Plain question")
+        self.assertTrue(self.record(other, "request")["prompt"].startswith("Plain question\n\n<Codex 交互约定>"))
         self.assertNotEqual(self.record(other, "request")["task_id"], state["task_id"])
         calls = [json.loads(line) for line in (self.app / "calls.jsonl").read_text().splitlines()]
         self.assertEqual([call[0] for call in calls],
