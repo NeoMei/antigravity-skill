@@ -31,6 +31,10 @@ Also honor natural-language requests with the same clear intent. For send comman
 
 The final response for a successful relay consists of `Antigravity：` and the full stdout of `receive`. Copy each line, preserving the original Markdown, punctuation, and link destinations. Put multiline stdout below the label and treat it as a quotation from Antigravity.
 
+When that reply asks the user to answer or choose, show the complete question and options, then wait for the user's next message in this Codex chat. Send that answer as the next ordinary message in the same Antigravity conversation and receive the continuation with its new ticket. Do not answer on the user's behalf or infer a choice from a recommendation. The native `ask_question` control is not relayed by `agentapi`; the bridge therefore requests plain-text questions that end the current turn.
+
+If Antigravity reports that it needs a desktop permission approval or another manual operation, relay the specific request and required steps. Do not claim the operation succeeded. Continue only after the user confirms the action or supplies an answer. If a reply is a final text answer, it is relayed verbatim. Intermediate tool output, generated artifacts, and progress are not streamed unless Antigravity includes them in its final answer; include their paths when asking it to return artifacts.
+
 ## Shared task state
 
 Questions, assignments, and reviews use the active Antigravity conversation for this Codex chat and exact workspace. The bridge attaches the current task version and records Antigravity's assignment and review.
