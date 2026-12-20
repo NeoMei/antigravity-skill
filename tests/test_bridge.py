@@ -163,6 +163,44 @@ class BridgeTest(unittest.TestCase):
         self.assertIn(str(saved), calls[0][-1])
         self.assertEqual(self.run_bridge("receive", ticket).stdout, REPLY)
 
+    def test_retry_attachments_after_partial_copy_and_legacy_leftovers(self):
+        self.run_bridge("setup")
+        one, two = [folder / "image.png" for folder in self.workspaces]
+        one.write_bytes(b"first")
+        args = ["send", "--attach", str(one), "--attach", str(two)]
+        failed = self.run_bridge(*args, body="compare", check=False)
+        self.assertIn("附件不存在", failed.stderr)
+        channel = self.state / self.thread
+        self.assertFalse(list(channel.rglob("image.png")))
+        self.assertFalse(list(channel.glob("*.request.json")))
+        old = channel / "message-000001.attachments" / one.name
+        old.parent.mkdir()
+        old.write_bytes(b"legacy")
+        two.write_bytes(b"second")
+        ticket = self.run_bridge(*args, body="compare").stdout.strip()
+        self.assertTrue(ticket.endswith("/message-000001"))
+        files = self.record(ticket, "request")["attachments"]
+        self.assertEqual([Path(f["path"]).read_bytes() for f in files], [b"first", b"second"])
+        self.assertEqual(old.read_bytes(), b"legacy")
+        self.serve(0)
+        self.assertEqual(self.run_bridge("receive", ticket).stdout, REPLY)
+
+    def test_rejected_long_prompt_keeps_previous_context_and_no_files(self):
+        self.run_bridge("setup")
+        ticket = self.run_bridge("send", body="start").stdout.strip()
+        self.serve(0)
+        self.run_bridge("receive", ticket)
+        before = self.run_bridge("context", "--update",
+                                 body=json.dumps({"objective": "测" * 12000}, ensure_ascii=False)).stdout
+        image = self.root / "new.png"
+        image.write_bytes(b"image")
+        result = self.run_bridge("send", "--mode", "review", "--attach", str(image),
+                                 body="字" * 15500, check=False)
+        self.assertIn("投递长度", result.stderr)
+        self.assertEqual(self.run_bridge("context").stdout, before)
+        self.assertFalse(list(self.state.rglob("new.png")))
+        self.assertEqual(len(list(self.state.glob("*/*.request.json"))), 1)
+
     def test_requests_use_text_questions_and_wait_for_the_next_message(self):
         self.run_bridge("setup")
         ticket = self.run_bridge("send", body="Start the design review").stdout.strip()

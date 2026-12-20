@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Pass Codex requests to Antigravity's native agentapi from a Sidecar."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -35,24 +38,34 @@ def read_body():
     return body
 
 
-def prepare_attachments(paths, destination):
+@contextmanager
+def attachment_batch(paths, channel, stage):
+    """Keep copies only when the request is published, never reuse a failed attempt."""
     attachments = []
-    for value in paths:
-        source = Path(value).expanduser().resolve()
-        if not source.is_file():
-            raise ValueError(f"附件不存在或不是普通文件：{source}。")
-        if source.stat().st_size > 50 * 1024 * 1024:
-            raise ValueError(f"附件超过 50 MiB 限制：{source}。")
-        destination.mkdir(mode=0o700, parents=True, exist_ok=True)
-        saved = destination / source.name
-        if saved.exists():
-            raise ValueError(f"本轮附件名称重复：{source.name}。")
-        content = source.read_bytes()
-        saved.write_bytes(content)
-        saved.chmod(0o600)
-        attachments.append({"name": source.name, "path": str(saved),
-                            "size": len(content), "sha256": hashlib.sha256(content).hexdigest()})
-    return attachments
+    if not paths:
+        yield attachments
+        return
+    root = Path(tempfile.mkdtemp(dir=channel, prefix=f"{stage}.attachments-"))
+    try:
+        limit = 50 * 1024 * 1024
+        for index, value in enumerate(paths):
+            source = Path(value).expanduser().resolve()
+            if not source.is_file():
+                raise ValueError(f"附件不存在或不是普通文件：{source}。")
+            with source.open("rb") as stream:
+                content = stream.read(limit + 1)
+            if len(content) > limit:
+                raise ValueError(f"附件超过 50 MiB 限制：{source}。")
+            saved = root / str(index) / source.name
+            saved.parent.mkdir(mode=0o700)
+            saved.write_bytes(content)
+            saved.chmod(0o600)
+            attachments.append({"name": source.name, "path": str(saved),
+                                "size": len(content), "sha256": hashlib.sha256(content).hexdigest()})
+        yield attachments
+    finally:
+        if not (channel / f"{stage}.request.json").exists():
+            shutil.rmtree(root)
 
 
 def relay_prompt(body, attachments):
@@ -169,27 +182,25 @@ def send(args):
         if number > 999999:
             raise ValueError("当前聊天的消息序号已用完。")
         stage = f"message-{number:06d}"
-        attachments = prepare_attachments(args.attach, channel / f"{stage}.attachments")
-        body = relay_prompt(body, attachments)
-        task_id = task_id or str(uuid.uuid4())
-        task = {"task_id": task_id, "task_owner": task_owner}
-        snapshot = task_state.prepare(task_path(args.state, channel, task), task_id, route, args.mode, body)
-        prompt = task_state.prompt_for(snapshot, args.mode, body)
-        if len(prompt.encode("utf-8")) > 120000:
-            raise ValueError("任务状态和本轮正文超过本机投递长度，请精简已确认状态或正文。")
-        write_json(channel / f"{stage}.request.json", {
-            "title": "Codex → Antigravity",
-            "body": body,
-            "prompt": prompt,
-            "attachments": attachments,
-            "conversation_id": conversation_id,
-            "project_id": route.id,
-            "workspace": str(route.workspace),
-            **task,
-            "mode": args.mode,
-            "context_revision": snapshot["revision"],
-            "submitted_at_ns": time.time_ns(),
-        })
+        with attachment_batch(args.attach, channel, stage) as attachments:
+            body = relay_prompt(body, attachments)
+            task_id = task_id or str(uuid.uuid4())
+            task = {"task_id": task_id, "task_owner": task_owner}
+            snapshot = task_state.prepare(task_path(args.state, channel, task), task_id, route, args.mode, body)
+            prompt = task_state.prompt_for(snapshot, args.mode, body)
+            write_json(channel / f"{stage}.request.json", {
+                "title": "Codex → Antigravity",
+                "body": body,
+                "prompt": prompt,
+                "attachments": attachments,
+                "conversation_id": conversation_id,
+                "project_id": route.id,
+                "workspace": str(route.workspace),
+                **task,
+                "mode": args.mode,
+                "context_revision": snapshot["revision"],
+                "submitted_at_ns": time.time_ns(),
+            })
     return f"{thread}/{stage}"
 
 
