@@ -24,6 +24,10 @@ MESSAGE_NAME = re.compile(r"message-([0-9]{6})")
 MAX_BODY = 16000
 
 
+class ReplyPending(ValueError):
+    """No terminal receipt yet. Only this condition is safe to poll again."""
+
+
 def read_body():
     body = sys.stdin.read(MAX_BODY + 1)
     if not body.strip() or len(body) > MAX_BODY or "\0" in body:
@@ -205,13 +209,59 @@ def context(args):
     print(json.dumps(value, ensure_ascii=False, indent=2))
 
 
-def receive(args):
+def ticket_paths(args, *, owner=True):
     thread, _, stage = args.ticket.partition("/")
-    if thread != current_thread() or not MESSAGE_NAME.fullmatch(stage):
+    if (not CONVERSATION_ID.fullmatch(thread) or not MESSAGE_NAME.fullmatch(stage)
+            or (owner and thread != current_thread())):
         raise ValueError("当前 Codex 聊天的消息编号无效。")
     channel = args.state / thread
-    if not (channel / f"{stage}.request.json").is_file():
+    request = channel / f"{stage}.request.json"
+    if channel.is_symlink() or request.is_symlink() or not request.is_file():
         raise ValueError("找不到这条 Antigravity 消息。")
+    return channel, stage
+
+
+def delegate(args):
+    channel, stage = ticket_paths(args)
+    worker = args.worker.lower()
+    if not CONVERSATION_ID.fullmatch(worker) or worker == current_thread():
+        raise ValueError("请提供独立收信子 Agent 的聊天 ID。")
+    grant = channel / f"{stage}.watch.json"
+    with locked(channel / f"{stage}.watch.lock"):
+        if grant.is_symlink() or (grant.exists() and read_json(grant)["worker"] != worker):
+            raise ValueError("该票据已经指定了其他收信子 Agent。")
+        if not grant.exists():
+            write_json(grant, {"worker": worker})
+
+
+def watch(args):
+    # A child may start before spawn_agent returns its ID to the sender.
+    channel, stage = ticket_paths(args, owner=False)
+    worker = current_thread()
+    grant = channel / f"{stage}.watch.json"
+    deadline = time.monotonic() + min(60, args.timeout)
+    while not grant.is_file():
+        if time.monotonic() >= deadline:
+            raise ValueError("没有收到原聊天的收信委托。请保留原票据。")
+        time.sleep(0.2)
+    if grant.is_symlink() or read_json(grant)["worker"] != worker:
+        raise ValueError("该票据未委托给当前子 Agent。")
+    answer = wait_for_reply(args, channel, stage)
+    # Competing retries may read the cache, but only one can announce it.
+    with locked(channel / f"{stage}.watch.lock"):
+        assignment = read_json(grant)
+        if assignment.get("collected"):
+            raise ValueError("此票据的后台答复已领取。")
+        write_json(grant, {**assignment, "collected": True}, replace=True)
+    spacing = "\n\n" if "\n" in answer.rstrip("\n") else ""
+    return "Antigravity：" + spacing + answer
+
+
+def receive(args):
+    return wait_for_reply(args, *ticket_paths(args))
+
+
+def wait_for_reply(args, channel, stage):
     receipt_path = channel / f"{stage}.receipt.json"
     deadline = time.monotonic() + args.timeout
     while True:
@@ -225,7 +275,7 @@ def receive(args):
                 if answer is not None:
                     return answer
         if time.monotonic() >= deadline:
-            raise ValueError(f"Antigravity 尚未回信，可继续读取 {args.ticket}。")
+            raise ReplyPending(f"Antigravity 尚未回信，可继续读取 {args.ticket}。")
         time.sleep(0.5)
 
 
@@ -394,9 +444,13 @@ def main():
     sending.add_argument("--attach", action="append", default=[])
     commands.add_parser("context").add_argument("--update", action="store_true")
     commands.add_parser("stop")
-    receiving = commands.add_parser("receive")
-    receiving.add_argument("ticket")
-    receiving.add_argument("--timeout", type=int, default=120)
+    delegation = commands.add_parser("delegate")
+    delegation.add_argument("ticket")
+    delegation.add_argument("worker")
+    for name in ("receive", "watch"):
+        receiving = commands.add_parser(name)
+        receiving.add_argument("ticket")
+        receiving.add_argument("--timeout", type=int, default=120)
     serving = commands.add_parser("serve")
     serving.add_argument("--once", action="store_true")
     serving.add_argument("--project", required=True)
@@ -412,10 +466,18 @@ def main():
             print(send(args))
         elif args.action == "receive":
             sys.stdout.write(receive(args))
+        elif args.action == "delegate":
+            delegate(args)
+        elif args.action == "watch":
+            sys.stdout.write(watch(args))
         elif args.action == "context":
             context(args)
         elif args.action == "stop":
             record_stop(args.state, args.config)
+    except ReplyPending as error:
+        if args.action == "watch":
+            parser.exit(75, f"{error}\n")
+        parser.error(str(error))
     except FileExistsError:
         parser.error("该轮次已提交。")
     except (OSError, ValueError) as exc:

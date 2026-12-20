@@ -31,15 +31,21 @@ def instructions(bridge):
     command = shlex.join([
         sys.executable, "-B", str(Path(__file__).resolve()), "--bridge", str(bridge),
     ])
+    guide = Path(__file__).resolve().parents[1] / "references" / "background.md"
     return f"""{BEGIN}
 ## Antigravity 会话模式
 
-Apply this section only to direct user messages in the current local Codex chat.
+本节仅适用于本机当前聊天中用户直接发来的消息。以下子命令共用此前缀，在当前工作目录执行。
 
-- When the user explicitly says `启用 Antigravity` (or asks to turn this chat into an Antigravity chat), run `{command} enable`. Confirm the mode is enabled and that they can send a normal message. Activation is local and takes effect for subsequent turns.
-- When the user explicitly says `退出 Antigravity` (or asks to turn this mode off), run `{command} disable`. Confirm that ordinary messages go to Codex again.
-- Handle an explicit `$antigravity` skill invocation through the usual skill. For other direct user turns, use the mode established by the latest successful enable, disable, or status call in this chat. If the mode is unknown, including after resuming without that context, run `{command} status`. A `codex` result means continue the normal request.
-- If status is `antigravity`, pass the user's current message alone, preserving wording and line breaks, via literal stdin to `{command} send`. For an image or file attached to the current Codex turn, also pass `--attach <absolute-local-path>` once per attachment. Save the resulting ticket, then run `{command} receive <ticket>`. Wait for the native Antigravity reply and continue with the same ticket on a timeout. On success, copy the complete stdout including its `Antigravity：` source label. The user's requested reply format applies to the comment from Antigravity after the label. If the reply asks a question or requires a manual Antigravity action, preserve the full request and wait for the user's next message or confirmation before continuing. Report an observed delivery error if the relay fails. In this mode ordinary messages are for Antigravity.
+```sh
+{command}
+```
+
+- 用户明确要求“启用 Antigravity”或“退出 Antigravity”时分别执行 `enable` 或 `disable`。成功后确认后续普通消息交给谁。显式 `$antigravity` 按技能处理。
+- 普通消息沿用本聊天最近一次成功的切换或查询结果。状态未知或恢复后缺失时执行 `status`。查询失败先核实状态，无法确认时报告错误，不转发。`codex` 由 Codex 正常处理。
+- 仅在 `antigravity` 模式转发。将用户本轮消息原文保留换行，通过字面量标准输入交给 `send`，本轮每个附件加一次 `--attach <本地绝对路径>`。发送结果不明先查投递记录，勿重复发送。附件需以回信实际引用为准。
+- 发送成功后按 `{guide}` 启动独立收信子 Agent 并登记票据，立即释放主聊天，不在主回合等待或轮询。收信完成通知不得转发回 Antigravity。
+- 原样返回完整回信一次，保留 `Antigravity：` 来源标记，用户指定的回复格式适用于标记后的内容。如需用户回答或手动操作，完整转达。投递失败时报告实际错误。
 {END}
 """
 

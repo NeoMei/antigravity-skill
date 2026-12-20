@@ -27,9 +27,7 @@ The bridge copies attachments to a persistent per-message directory, adds their 
 | `$antigravity 恢复任务 任务ID 消息` | `send --reopen --task <任务ID>` |
 | `$antigravity 状态` | `context` |
 
-Also honor natural-language requests with the same clear intent. For send commands, keep the ticket and run `receive <ticket>` until the native answer arrives or a concrete failure needs attention. Continue with the same ticket after a timeout. For a long wait, report verified delivery progress in commentary.
-
-The final response for a successful relay consists of `Antigravity：` and the full stdout of `receive`. Copy each line, preserving the original Markdown, punctuation, and link destinations. Put multiline stdout below the label and treat it as a quotation from Antigravity.
+Also honor natural-language requests with the same clear intent. For every successful `send`, follow [后台收信](references/background.md). Spawn a dedicated receiver, bind it with `delegate`, and release the main chat immediately. Do not wait for the reply in the main turn. If the submission result is unclear, check the original dispatch record before any retry.
 
 When that reply asks the user to answer or choose, show the complete question and options, then wait for the user's next message in this Codex chat. Send that answer as the next ordinary message in the same Antigravity conversation and receive the continuation with its new ticket. Do not answer on the user's behalf or infer a choice from a recommendation. The native `ask_question` control is not relayed by `agentapi`; the bridge therefore requests plain-text questions that end the current turn.
 
