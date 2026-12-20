@@ -87,6 +87,9 @@ class ChatModeTest(unittest.TestCase):
         self.assertTrue(first.startswith("# Current user instructions\n"))
         self.assertIn("启用 Antigravity", first)
         self.assertIn("退出 Antigravity", first)
+        guide = SCRIPT.parents[1] / "references" / "background.md"
+        self.assertTrue(guide.is_file())
+        self.assertIn(str(guide), first)
         self.call("setup")
         self.assertEqual(override.read_text(), first)
         self.assertEqual(normal.read_text(), "# User defaults\n")

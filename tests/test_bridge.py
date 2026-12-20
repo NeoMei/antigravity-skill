@@ -172,6 +172,96 @@ class BridgeTest(unittest.TestCase):
         self.assertIn("等待用户在 Codex 的下一条消息中回答", prompt)
         self.assertIn("不要调用 ask_question 或其他会阻塞等待交互控件的工具", prompt)
 
+    def test_background_handoff_returns_before_delivery_and_preserves_conversation(self):
+        self.run_bridge("setup")
+        ticket = self.run_bridge("send", "--mode", "plan", body="Plan").stdout.strip()
+        worker = {**self.env, "CODEX_THREAD_ID": str(uuid.uuid4())}
+        cmd = [sys.executable, "-B", str(self.bridge), "--config", str(self.config),
+               "--state", str(self.state), "watch", ticket, "--timeout", "10"]
+        with subprocess.Popen(cmd, cwd=self.workspaces[0], env=worker, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as watcher:
+            try:
+                self.run_bridge("delegate", ticket, worker["CODEX_THREAD_ID"])
+                self.assertIsNone(watcher.poll())
+                self.assertFalse((self.app / "calls.jsonl").exists())
+                self.run_bridge("context")
+                self.serve(0)
+                answer, errors = watcher.communicate(timeout=10)
+            finally:
+                if watcher.poll() is None:
+                    watcher.kill()
+        self.assertEqual(watcher.returncode, 0, errors)
+        self.assertEqual(answer, "Antigravity：\n\n" + REPLY)
+        self.assertEqual(self.run_bridge("receive", ticket, "--timeout", "0").stdout, REPLY)
+        self.assertEqual(json.loads(self.run_bridge("context").stdout)["last_plan"]["answer"], REPLY)
+        following = self.run_bridge("send", body="Follow up").stdout.strip()
+        self.assertEqual(self.record(following, "request")["conversation_id"],
+                         self.record(ticket, "receipt")["conversation_id"])
+        self.assertEqual(len((self.app / "calls.jsonl").read_text().splitlines()), 1)
+
+    def test_only_owner_can_grant_one_ticket_to_one_worker(self):
+        self.run_bridge("setup")
+        ticket = self.run_bridge("send", body="First").stdout.strip()
+        other = self.run_bridge("send", "--new", body="Second").stdout.strip()
+        worker = {**self.env, "CODEX_THREAD_ID": str(uuid.uuid4())}
+        stranger = {**self.env, "CODEX_THREAD_ID": str(uuid.uuid4())}
+
+        def denied(*args, env=None):
+            result = self.run_bridge(*args, env=env, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+
+        denied("delegate", ticket, worker["CODEX_THREAD_ID"], env=stranger)
+        denied("delegate", ticket, self.thread)
+        denied("delegate", ticket, "../bad")
+        denied("watch", "../" + ticket, "--timeout", "0", env=worker)
+        for _ in range(2):
+            self.run_bridge("delegate", ticket, worker["CODEX_THREAD_ID"])
+        denied("delegate", ticket, stranger["CODEX_THREAD_ID"])
+        self.serve(0)
+        denied("watch", ticket, "--timeout", "0", env=stranger)
+        denied("watch", other, "--timeout", "0", env=worker)
+        denied("receive", ticket, "--timeout", "0", env=worker)
+        self.assertEqual(self.run_bridge("watch", ticket, "--timeout", "0", env=worker).stdout,
+                         "Antigravity：\n\n" + REPLY)
+        denied("watch", ticket, "--timeout", "0", env=worker)
+
+    def test_background_retry_does_not_resend_or_mask_delivery_failure(self):
+        self.run_bridge("setup")
+        ticket = self.run_bridge("send", body="Test").stdout.strip()
+        worker = {**self.env, "CODEX_THREAD_ID": str(uuid.uuid4())}
+        self.run_bridge("delegate", ticket, worker["CODEX_THREAD_ID"])
+
+        def watch():
+            return self.run_bridge("watch", ticket, "--timeout", "0", env=worker, check=False)
+
+        self.assertEqual(watch().returncode, 75)
+        (self.state / (ticket + ".receipt.json")).write_text(json.dumps({
+            "status": "uncertain", "detail": "interrupted",
+        }))
+        failed = watch()
+        self.assertEqual(failed.returncode, 2)
+        self.assertIn("uncertain", failed.stderr)
+        self.assertIn("interrupted", failed.stderr)
+        self.assertFalse((self.app / "calls.jsonl").exists())
+        self.assertEqual(len(list(self.state.glob("*/*.request.json"))), 1)
+
+    def test_original_chat_can_collect_after_child_timeout_without_resending(self):
+        self.run_bridge("setup")
+        ticket = self.run_bridge("send", body="Delayed question").stdout.strip()
+        worker = {**self.env, "CODEX_THREAD_ID": str(uuid.uuid4())}
+        self.run_bridge("delegate", ticket, worker["CODEX_THREAD_ID"])
+        retry = self.run_bridge("watch", ticket, "--timeout", "0", env=worker, check=False)
+        self.assertEqual(retry.returncode, 75)
+        pending = self.run_bridge("receive", ticket, "--timeout", "0", check=False)
+        self.assertEqual(pending.returncode, 2)
+        self.assertIn("尚未回信", pending.stderr)
+        self.serve(0, FIXTURE_ANSWER="选 A 还是 B？")
+        answer = self.run_bridge("watch", ticket, "--timeout", "0", env=worker)
+        self.assertEqual(answer.stdout, "Antigravity：选 A 还是 B？")
+        self.assertEqual(self.run_bridge("receive", ticket, "--timeout", "0").stdout, "选 A 还是 B？")
+        self.assertEqual(len((self.app / "calls.jsonl").read_text().splitlines()), 1)
+
     def test_setup_preserves_other_settings_and_requires_matching_folder(self):
         missing = self.run_bridge("send", body="hello", check=False)
         self.assertNotEqual(missing.returncode, 0)
