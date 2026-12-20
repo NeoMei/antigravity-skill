@@ -26,6 +26,11 @@ The bridge copies attachments to a persistent per-message directory, adds their 
 | `$antigravity 恢复任务 消息` | `send --reopen` |
 | `$antigravity 恢复任务 任务ID 消息` | `send --reopen --task <任务ID>` |
 | `$antigravity 状态` | `context` |
+| `$antigravity 进度 [票据]` | `progress [ticket]` |
+| `$antigravity 取回 票据` | `receive <ticket> --timeout 0` |
+| `$antigravity 恢复收信 票据` | [Resume the receiver](references/background.md) |
+
+These three ticket commands are local. Never send them to Antigravity. Prefix a retrieved reply with `Antigravity：`. Progress lists up to ten recent tickets for the exact workspace. A collected result only confirms that a receiver obtained it.
 
 Also honor natural-language requests with the same clear intent. For every successful `send`, follow [后台收信](references/background.md). Spawn a dedicated receiver, bind it with `delegate`, and release the main chat immediately. Do not wait for the reply in the main turn. If the submission result is unclear, check the original dispatch record before any retry.
 

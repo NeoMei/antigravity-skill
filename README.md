@@ -59,6 +59,10 @@ Antigravity 的最终文本答复按原文回传，包括其中的问题、选�
 | `$antigravity 派单 需求` | 请主控给出实施事项和验收标准 |
 | `$antigravity 复审 实施结果和证据` | 请同一主控会话复审 |
 | `$antigravity 状态` | 查看当前任务状态和 ID |
+| `$antigravity 进度` | 列出当前项目最近十张票据的投递、收信状态和接收者 |
+| `$antigravity 进度 票据` | 查看指定票据的状态，查询不会发起新对话 |
+| `$antigravity 取回 票据` | 立即查询原文，不等待或重新发送 |
+| `$antigravity 恢复收信 票据` | 原接收者中断后继续接收同一条回复 |
 | `$antigravity 新会话 消息` | 开一个独立会话和任务 |
 | `$antigravity 恢复任务 消息` | 带着当前任务状态重开主控会话 |
 | `$antigravity 恢复任务 任务ID 消息` | 在同一工作目录的另一个 Codex 聊天恢复任务 |
