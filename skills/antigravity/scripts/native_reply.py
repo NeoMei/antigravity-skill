@@ -5,6 +5,13 @@ import re
 SIDE_CAR_MESSAGE = re.compile(
     r"(?m)^\[Message\] timestamp=[^\n]* sender=system priority=(?P<priority>[^\s]+) content="
 )
+METADATA_ONLY = re.compile(
+    r"(?:\s*<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>.*?</\1>)+\s*", re.DOTALL
+)
+
+
+class TurnFailed(ValueError):
+    """A matching, fully stopped turn with a terminal failure."""
 
 
 def transcript_path(state, conversation_id):
@@ -44,7 +51,12 @@ def user_body(row):
     if not isinstance(text, str):
         return None
     if row.get("type") == "USER_INPUT" and text.startswith("<USER_REQUEST>\n"):
-        return text.removeprefix("<USER_REQUEST>\n").rpartition("\n</USER_REQUEST>")[0]
+        body, closing, extra = text.removeprefix("<USER_REQUEST>\n").rpartition("\n</USER_REQUEST>")
+        # Desktop can append metadata-only image uploads and model changes mid-turn.
+        # Missing closing tags and unrecognised input remain hard turn boundaries.
+        if closing and not body.strip() and METADATA_ONLY.fullmatch(extra):
+            return None
+        return body
     if row.get("type") == "SYSTEM_MESSAGE":
         match = SIDE_CAR_MESSAGE.search(text)
         # agentapi messages use high priority. Background notices share the same envelope.
@@ -88,5 +100,5 @@ def finished_answer(state, receipt, body, stopped):
             answer = {"answer": row["content"], "model": row.get("model"),
                       "step_index": row["step_index"]}
     if matched and stopped["reason"].lower() in {"error", "max_steps_exceeded", "cancelled", "canceled"}:
-        raise ValueError(f"Antigravity 已结束本轮，状态为 {stopped['reason']}。")
+        raise TurnFailed(f"Antigravity 已结束本轮，状态为 {stopped['reason']}。")
     return answer
