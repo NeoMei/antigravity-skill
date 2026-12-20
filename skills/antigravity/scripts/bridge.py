@@ -336,6 +336,9 @@ def receive(args):
 
 def wait_for_reply(args, channel, stage):
     receipt_path = channel / f"{stage}.receipt.json"
+    follow = getattr(args, "follow", False)
+    if follow and args.timeout < 1:
+        raise ValueError("持续收信的检查间隔须大于零。")
     deadline = time.monotonic() + args.timeout
     while True:
         if args.action == "watch" and read_json(channel / f"{stage}.watch.json")["worker"] != current_thread():
@@ -350,8 +353,12 @@ def wait_for_reply(args, channel, stage):
                 if answer is not None:
                     return answer
         if time.monotonic() >= deadline:
-            if args.action == "watch" and delivery_state(args.state, channel, stage)["state"] == "stalled":
-                raise ValueError(f"{args.ticket} 已有 30 分钟无新记录，暂停自动等待。请用 progress 查询，勿重发。")
+            if args.action == "watch" or follow:
+                if delivery_state(args.state, channel, stage)["state"] == "stalled":
+                    raise ValueError(f"{args.ticket} 已有 30 分钟无新记录，暂停自动等待。请用 progress 查询，勿重发。")
+            if follow:
+                deadline = time.monotonic() + args.timeout
+                continue
             raise ReplyPending(f"Antigravity 尚未回信，可继续读取 {args.ticket}。")
         time.sleep(0.5)
 
@@ -532,6 +539,8 @@ def main():
         receiving.add_argument("--timeout", type=int, default=120)
         if name == "watch":
             receiving.add_argument("--replace", metavar="OLD_WORKER")
+        else:
+            receiving.add_argument("--follow", action="store_true")
     serving = commands.add_parser("serve")
     serving.add_argument("--once", action="store_true")
     serving.add_argument("--project", required=True)

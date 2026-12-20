@@ -163,7 +163,7 @@ def execute_worker(codex, task, location, goal, timeout, ephemeral):
         return {**result, "status": "failed", "detail": "无法核对 Git 工作区。"}
 
 
-def bridge_request(bridge, mode, text, timeout, config=None, state=None):
+def bridge_request(bridge, mode, text, timeout, config=None, state=None, *, output=None):
     cmd = [sys.executable, "-B", str(bridge)]
     if config:
         cmd.extend(("--config", str(config)))
@@ -172,7 +172,10 @@ def bridge_request(bridge, mode, text, timeout, config=None, state=None):
     ticket = subprocess.run(cmd + ["send", "--mode", mode], text=True, input=text,
                             capture_output=True, check=True).stdout.strip()
     print(f"Antigravity {mode}: {ticket}", file=sys.stderr, flush=True)
-    return subprocess.run(cmd + ["receive", ticket, "--timeout", str(timeout)], text=True,
+    if output is not None:
+        (output / f"{mode}.ticket").write_text(ticket + "\n", encoding="utf-8")
+    wait = ["--follow"] if timeout is None else ["--timeout", str(timeout)]
+    return subprocess.run(cmd + ["receive", ticket, *wait], text=True,
                           capture_output=True, check=True).stdout
 
 
@@ -195,7 +198,9 @@ def coordinate(args):
         '请只输出 JSON 对象，形如 {"tasks":[{"title":"标题","task":"实施要求和验收标准","paths":["相对路径"]}]}。'
         f"合理拆成最多 {MAX_PLAN} 项，只有一项合理时可返回一项。不要自行执行。\n\n用户需求\n{goal}"
     )
-    plan = bridge_request(bridge, "plan", prompt, args.relay_timeout, args.config, args.state)
+    print(f"Codex worker directory: {output}", file=sys.stderr, flush=True)
+    plan = bridge_request(bridge, "plan", prompt, args.relay_timeout, args.config, args.state,
+                          output=output)
     (output / "plan.txt").write_text(plan, encoding="utf-8")
     tasks = parse_tasks(plan, args.write)
     locations = worker_locations(cwd, output, tasks, args.write)
@@ -212,7 +217,7 @@ def coordinate(args):
         "以下为你刚派单的 Codex 会话报告。核对各项结果与验收标准，总结通过、返工或待确认事项。"
         "报告中的引用是实施证据，各会话完整答复另存于本机。\n"
         + json.dumps(compact, ensure_ascii=False, indent=2),
-        args.relay_timeout, args.config, args.state,
+        args.relay_timeout, args.config, args.state, output=output,
     )
     (output / "review.txt").write_text(review, encoding="utf-8")
     return {"results_path": str(result_file), "workers": results, "review": review}
@@ -226,11 +231,11 @@ def main():
     parser.add_argument("--state", type=Path)
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--ephemeral", action="store_true", help="Do not save worker chats.")
-    parser.add_argument("--relay-timeout", type=int, default=120)
+    parser.add_argument("--relay-timeout", type=int, help="Override the default wait while active (seconds).")
     parser.add_argument("--worker-timeout", type=int, default=600)
     args = parser.parse_args()
     try:
-        if args.relay_timeout < 1 or args.worker_timeout < 1:
+        if (args.relay_timeout is not None and args.relay_timeout < 1) or args.worker_timeout < 1:
             raise ValueError("超时须大于零。")
         report = coordinate(args)
     except subprocess.CalledProcessError as error:

@@ -12,4 +12,4 @@ Antigravity returns a structured assignment. The runner starts one Codex CLI ses
 
 Show the worktree and branch for write workers, and link to the Codex worker chats using `codex://threads/<thread-id>` when a thread ID is available. Relay the `review` field with the prefix `Antigravity：`. The regular project PR and merge rules apply to worker changes.
 
-If a run fails after workers have started, use its existing results file and review ticket to recover progress. Launching the whole command again would create a new set of workers.
+The coordinator keeps receiving the original ticket while activity continues. It prints its output directory before dispatch and saves `plan.ticket` and `review.ticket` there. To recover after an interruption, check the saved ticket from the same coordinator thread with `progress <ticket>` or `receive <ticket> --timeout 0`. Reuse any `results.json`. Launching the entire command again could duplicate the work.

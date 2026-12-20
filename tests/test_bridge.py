@@ -139,6 +139,25 @@ class BridgeTest(unittest.TestCase):
         thread, stage = ticket.split("/")
         return json.loads((self.state / thread / f"{stage}.{name}.json").read_text())
 
+    def test_follow_keeps_the_same_ticket_until_delayed_reply(self):
+        self.run_bridge("setup")
+        ticket = self.run_bridge("send", "--mode", "plan", body="Please plan").stdout.strip()
+        cmd = [sys.executable, "-B", str(self.bridge), "--config", str(self.config),
+               "--state", str(self.state), "receive", ticket, "--follow", "--timeout", "1"]
+        with subprocess.Popen(cmd, cwd=self.workspaces[0], env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as follower:
+            try:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    follower.wait(timeout=1.5)
+                self.serve(0)
+                out, err = follower.communicate(timeout=8)
+            finally:
+                if follower.poll() is None:
+                    follower.kill()
+        self.assertEqual(follower.returncode, 0, err)
+        self.assertEqual(out, REPLY)
+        self.assertEqual(len((self.app / "calls.jsonl").read_text().splitlines()), 1)
+
     def test_attachments_are_copied_and_described_in_the_request(self):
         self.run_bridge("setup")
         source = self.root / "codex-clipboard.png"

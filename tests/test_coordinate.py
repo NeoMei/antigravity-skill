@@ -12,6 +12,25 @@ import coordinate
 
 
 class CoordinateTest(unittest.TestCase):
+    def test_coordinator_persists_each_ticket_and_respects_manual_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for mode, timeout in (("plan", None), ("review", 15)):
+                ticket = "thread/message-" + mode
+                outputs = [subprocess.CompletedProcess([], 0, ticket, ""),
+                           subprocess.CompletedProcess([], 0, "answer", "")]
+                with patch("coordinate.subprocess.run", side_effect=outputs) as call:
+                    answer = coordinate.bridge_request(root / "bridge.py", mode, "body",
+                                                       timeout, output=root)
+                self.assertEqual(answer, "answer")
+                self.assertEqual((root / (mode + ".ticket")).read_text().strip(), ticket)
+                self.assertEqual(call.call_count, 2)
+                args = call.call_args.args[0]
+                self.assertEqual(args[args.index("receive") + 1], ticket)
+                self.assertEqual("--follow" in args, timeout is None)
+                if timeout:
+                    self.assertEqual(args[-2:], ["--timeout", str(timeout)])
+
     def test_protocol_preserves_scopes_and_rejects_overlapping_write_tasks(self):
         plan = {"tasks": [
             {"title": "One", "task": "Review", "paths": ["src/中文.txt"]},
