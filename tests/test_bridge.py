@@ -58,6 +58,9 @@ for transcript, content in ((full, body), (display, body[:15] + " [display abbre
                             "[Message] timestamp=2026-01-01T00:00:00Z sender=system "
                             "priority=MESSAGE_PRIORITY_LOW content=[Notice] Background tasks stopped."
                             "\n</SYSTEM_MESSAGE>"})
+        if os.environ.get("FIXTURE_INPUT"):
+            rows.insert(-1, {"type": "USER_INPUT", "source": "USER_EXPLICIT", "status": "DONE",
+                             "content": os.environ["FIXTURE_INPUT"]})
         for step_index, row in enumerate(rows, previous):
             f.write(json.dumps({**row, "step_index": step_index}) + "\n")
 hook = json.loads((config / "hooks.json").read_text())["codex-antigravity-reply"]["Stop"][0]
@@ -66,7 +69,7 @@ completed = subprocess.run(shlex.split(hook["command"]), input=json.dumps({
     "fullyIdle": True,
     "workspacePaths": [workspace],
     "transcriptPath": str(full),
-    "terminationReason": "NO_TOOL_CALL",
+    "terminationReason": os.environ.get("FIXTURE_REASON", "NO_TOOL_CALL"),
 }), text=True, capture_output=True, check=True)
 assert completed.stdout.strip() == "{}"
 if os.environ.get("FIXTURE_DISABLE_AFTER_SEND"):
@@ -374,6 +377,48 @@ class BridgeTest(unittest.TestCase):
         self.serve(0)
         self.assertEqual(self.run_bridge("receive", ticket).stdout, REPLY)
         self.assertEqual(json.loads(self.hooks_json.read_text())["existing"], {"enabled": False})
+
+    def test_image_and_settings_metadata_do_not_block_background_or_continuation(self):
+        self.run_bridge("setup")
+        image = "<ADDITIONAL_METADATA>\nThe user has uploaded 1 image(s)\n</ADDITIONAL_METADATA>"
+        change = "<USER_SETTINGS_CHANGE>\nModel Selection\n</USER_SETTINGS_CHANGE>"
+        original = None
+        for suffix in (image + "\n" + change, change, image):
+            ticket = self.run_bridge("send", body="Keep going").stdout.strip()
+            worker = {**self.env, "CODEX_THREAD_ID": str(uuid.uuid4())}
+            self.run_bridge("delegate", ticket, worker["CODEX_THREAD_ID"])
+            self.serve(0, FIXTURE_INPUT="<USER_REQUEST>\n\n</USER_REQUEST>\n" + suffix)
+            reply = self.run_bridge("watch", ticket, "--timeout", "0", env=worker)
+            self.assertEqual(reply.stdout, "Antigravity：\n\n" + REPLY)
+            cid = self.record(ticket, "receipt")["conversation_id"]
+            original = original or cid
+            self.assertEqual(cid, original)
+        self.assertEqual(len((self.app / "calls.jsonl").read_text().splitlines()), 3)
+
+    def test_manual_followup_is_still_a_turn_boundary(self):
+        self.run_bridge("setup")
+        for content in ("<USER_REQUEST>\nActual request\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>",
+                        "<USER_REQUEST>\nIncomplete"):
+            ticket = self.run_bridge("send", "--new", body="Question").stdout.strip()
+            self.serve(0, FIXTURE_INPUT=content, FIXTURE_ANSWER="Not the requested reply")
+            result = self.run_bridge("receive", ticket, "--timeout", "0", check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+
+    def test_terminal_error_is_reported_and_next_new_input_can_continue(self):
+        self.run_bridge("setup")
+        for reason in ("ERROR", "CANCELLED", "MAX_STEPS_EXCEEDED"):
+            ticket = self.run_bridge("send", body="Attempt").stdout.strip()
+            self.serve(0, FIXTURE_REASON=reason)
+            result = self.run_bridge("receive", ticket, "--timeout", "0", check=False)
+            self.assertIn(reason, result.stderr)
+            self.assertEqual(result.stdout, "")
+        next_ticket = self.run_bridge("send", body="New request").stdout.strip()
+        self.serve(0)
+        self.assertEqual(self.run_bridge("receive", next_ticket, "--timeout", "0").stdout, REPLY)
+        calls = [json.loads(row) for row in (self.app / "calls.jsonl").read_text().splitlines()]
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(set(item[1] for item in calls)), 1)
 
     def test_native_reply_survives_a_restart_notice(self):
         self.run_bridge("setup")

@@ -156,8 +156,13 @@ def send(args):
                 receipt = read_json(receipt_path) if receipt_path.is_file() else {}
                 if receipt.get("status") == "error":
                     conversation_id = last.get("conversation_id")
-                elif receipt.get("status") == "sent" and collect_answer(
-                        args.state, channel, previous, receipt):
+                elif receipt.get("status") == "sent":
+                    try:
+                        if not collect_answer(args.state, channel, previous, receipt):
+                            raise ValueError(f"上一条消息尚未完成，可继续读取 {ticket}。")
+                    except native_reply.TurnFailed:
+                        # The original ticket still reports its error. Only send the new input.
+                        pass
                     conversation_id = receipt["conversation_id"]
                 else:
                     raise ValueError(f"上一条消息尚未完成，可继续读取 {ticket}。")
