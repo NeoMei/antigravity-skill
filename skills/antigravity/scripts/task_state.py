@@ -33,13 +33,17 @@ def find_owner(state_root, task_id, route):
     return matches[0]
 
 
-def change(path, update):
+def change(path, update, validate=None):
     with locked(path.with_suffix(".lock")):
         state = read_json(path) if path.is_file() else {}
         previous = json.dumps(state, ensure_ascii=False, sort_keys=True)
         update(state)
-        if json.dumps(state, ensure_ascii=False, sort_keys=True) != previous:
+        changed = json.dumps(state, ensure_ascii=False, sort_keys=True) != previous
+        if changed:
             state["revision"] = state.get("revision", 0) + 1
+        if validate:
+            validate(state)
+        if changed:
             write_json(path, state, replace=True)
         return state
 
@@ -54,7 +58,11 @@ def prepare(path, task_id, route, mode, body):
         if mode == "review":
             state["implementation_evidence"] = body.strip()
 
-    return change(path, update)
+    def validate(state):
+        if len(prompt_for(state, mode, body).encode("utf-8")) > 120000:
+            raise ValueError("任务状态和本轮正文超过本机投递长度，请精简已确认状态或正文。")
+
+    return change(path, update, validate)
 
 
 def update_confirmed(path, values):
