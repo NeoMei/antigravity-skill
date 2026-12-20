@@ -237,6 +237,55 @@ def ticket_paths(args, *, owner=True):
     return channel, stage
 
 
+def delivery_state(state, channel, stage):
+    """Describe local evidence without collecting a reply or changing the task."""
+    base = channel / stage
+    packet = base.with_suffix(".request.json")
+    grant = base.with_suffix(".watch.json")
+    worker = read_json(grant) if grant.is_file() else {}
+    path = base.with_suffix(".receipt.json")
+    receipt = read_json(path) if path.is_file() else {}
+    status = receipt.get("status", "queued")
+    activity = [packet, path]
+    if base.with_suffix(".native-reply.json").is_file():
+        status = "collected" if worker.get("collected") else "cached"
+    elif status == "sent":
+        cid = receipt["conversation_id"]
+        request = read_json(packet)
+        marker = channel / f"{stage}.stop.{cid}.json"
+        activity.extend([native_reply.complete_transcript(state, cid), marker])
+        status = "running"
+        if marker.is_file():
+            stopped = read_json(marker)
+            if stopped.get("workspace") != request["workspace"]:
+                status = "mismatch"
+            else:
+                try:
+                    reply = native_reply.finished_answer(state, receipt, request["prompt"], stopped)
+                    status = "ready" if reply else "unmatched"
+                except ValueError:
+                    status = "failed"
+    idle = max(0, int(time.time() - max(p.stat().st_mtime for p in activity if p.is_file())))
+    if status in {"queued", "dispatching", "running", "unmatched"} and idle >= 1800:
+        status = "stalled"
+    return {"ticket": f"{channel.name}/{stage}", "state": status,
+            "worker": worker.get("worker"), "idle_seconds": idle}
+
+
+def progress(args):
+    if args.ticket:
+        return [delivery_state(args.state, *ticket_paths(args))]
+    channel = args.state / current_thread()
+    route = workspace_routes.match(args.config, Path.cwd())
+    recent = []
+    for path in sorted(channel.glob("message-??????.request.json"), reverse=True):
+        if not path.is_symlink() and same_route(read_json(path), route):
+            recent.append(delivery_state(args.state, channel, path.name.split(".")[0]))
+            if len(recent) == 10:
+                break
+    return recent
+
+
 def delegate(args):
     channel, stage = ticket_paths(args)
     worker = args.worker.lower()
@@ -244,10 +293,16 @@ def delegate(args):
         raise ValueError("请提供独立收信子 Agent 的聊天 ID。")
     grant = channel / f"{stage}.watch.json"
     with locked(channel / f"{stage}.watch.lock"):
-        if grant.is_symlink() or (grant.exists() and read_json(grant)["worker"] != worker):
+        if grant.is_symlink():
+            raise ValueError("收信委托文件无效。")
+        current = read_json(grant) if grant.exists() else {}
+        if current.get("worker") == worker:
+            return
+        if current.get("collected"):
+            raise ValueError("后台已领取，请用原票据 receive 取回原文。")
+        if current.get("worker") != args.replace:
             raise ValueError("该票据已经指定了其他收信子 Agent。")
-        if not grant.exists():
-            write_json(grant, {"worker": worker})
+        write_json(grant, {"worker": worker}, replace=bool(current))
 
 
 def watch(args):
@@ -256,7 +311,7 @@ def watch(args):
     worker = current_thread()
     grant = channel / f"{stage}.watch.json"
     deadline = time.monotonic() + min(60, args.timeout)
-    while not grant.is_file():
+    while not grant.is_file() or (args.replace and read_json(grant)["worker"] == args.replace):
         if time.monotonic() >= deadline:
             raise ValueError("没有收到原聊天的收信委托。请保留原票据。")
         time.sleep(0.2)
@@ -266,6 +321,8 @@ def watch(args):
     # Competing retries may read the cache, but only one can announce it.
     with locked(channel / f"{stage}.watch.lock"):
         assignment = read_json(grant)
+        if assignment["worker"] != worker:
+            raise ValueError("收信委托已转交其他子 Agent。")
         if assignment.get("collected"):
             raise ValueError("此票据的后台答复已领取。")
         write_json(grant, {**assignment, "collected": True}, replace=True)
@@ -281,6 +338,8 @@ def wait_for_reply(args, channel, stage):
     receipt_path = channel / f"{stage}.receipt.json"
     deadline = time.monotonic() + args.timeout
     while True:
+        if args.action == "watch" and read_json(channel / f"{stage}.watch.json")["worker"] != current_thread():
+            raise ValueError("收信委托已转交其他子 Agent。")
         if receipt_path.is_file():
             receipt = read_json(receipt_path)
             status = receipt["status"]
@@ -291,6 +350,8 @@ def wait_for_reply(args, channel, stage):
                 if answer is not None:
                     return answer
         if time.monotonic() >= deadline:
+            if args.action == "watch" and delivery_state(args.state, channel, stage)["state"] == "stalled":
+                raise ValueError(f"{args.ticket} 已有 30 分钟无新记录，暂停自动等待。请用 progress 查询，勿重发。")
             raise ReplyPending(f"Antigravity 尚未回信，可继续读取 {args.ticket}。")
         time.sleep(0.5)
 
@@ -459,14 +520,18 @@ def main():
     sending.add_argument("--task")
     sending.add_argument("--attach", action="append", default=[])
     commands.add_parser("context").add_argument("--update", action="store_true")
+    commands.add_parser("progress").add_argument("ticket", nargs="?")
     commands.add_parser("stop")
     delegation = commands.add_parser("delegate")
     delegation.add_argument("ticket")
     delegation.add_argument("worker")
+    delegation.add_argument("--replace", metavar="OLD_WORKER")
     for name in ("receive", "watch"):
         receiving = commands.add_parser(name)
         receiving.add_argument("ticket")
         receiving.add_argument("--timeout", type=int, default=120)
+        if name == "watch":
+            receiving.add_argument("--replace", metavar="OLD_WORKER")
     serving = commands.add_parser("serve")
     serving.add_argument("--once", action="store_true")
     serving.add_argument("--project", required=True)
@@ -484,6 +549,8 @@ def main():
             sys.stdout.write(receive(args))
         elif args.action == "delegate":
             delegate(args)
+        elif args.action == "progress":
+            print(json.dumps(progress(args), ensure_ascii=False))
         elif args.action == "watch":
             sys.stdout.write(watch(args))
         elif args.action == "context":

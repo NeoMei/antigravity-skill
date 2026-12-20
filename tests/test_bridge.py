@@ -303,6 +303,64 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(self.run_bridge("receive", ticket, "--timeout", "0").stdout, "选 A 还是 B？")
         self.assertEqual(len((self.app / "calls.jsonl").read_text().splitlines()), 1)
 
+    def test_progress_is_read_only_and_scoped_and_preserves_parallel_tickets(self):
+        self.run_bridge("setup")
+        a = self.run_bridge("send", body="private text").stdout.strip()
+        second = self.run_bridge("send", "--new", body="other text").stdout.strip()
+        self.run_bridge("send", body="different workspace", cwd=self.workspaces[1])
+        result = self.run_bridge("progress").stdout
+        self.assertNotIn("private text", result)
+        self.assertEqual([item["ticket"] for item in json.loads(result)], [second, a])
+        self.assertEqual(json.loads(result)[0]["state"], "queued")
+        self.assertEqual(self.run_bridge("progress", env={**self.env, "CODEX_THREAD_ID": str(uuid.uuid4())}).stdout.strip(), "[]")
+        self.serve(0)
+        self.assertEqual(json.loads(self.run_bridge("progress", a).stdout)[0]["state"], "ready")
+        self.assertFalse((self.state / (a + ".native-reply.json")).exists())
+        self.run_bridge("receive", a, "--timeout", "0")
+        self.assertEqual(json.loads(self.run_bridge("progress", a).stdout)[0]["state"], "cached")
+
+    def test_replace_only_the_named_interrupted_watcher(self):
+        self.run_bridge("setup")
+        ticket = self.run_bridge("send", body="Asked once").stdout.strip()
+        old, new = str(uuid.uuid4()), str(uuid.uuid4())
+        self.run_bridge("delegate", ticket, old)
+        stale = self.run_bridge("delegate", ticket, new, "--replace", str(uuid.uuid4()), check=False)
+        self.assertNotEqual(stale.returncode, 0)
+        self.run_bridge("delegate", ticket, new, "--replace", old)
+        self.serve(0)
+        for worker, expected in ((old, False), (new, True)):
+            reply = self.run_bridge("watch", ticket, "--timeout", "0", check=False,
+                                    env={**self.env, "CODEX_THREAD_ID": worker})
+            self.assertEqual(reply.returncode == 0, expected)
+        self.assertNotEqual(self.run_bridge("delegate", ticket, old, "--replace", new, check=False).returncode, 0)
+        self.assertEqual(json.loads(self.run_bridge("progress", ticket).stdout)[0]["state"], "collected")
+        self.assertEqual(len((self.app / "calls.jsonl").read_text().splitlines()), 1)
+
+    def test_missing_stop_never_returns_unconfirmed_text_or_retries_forever(self):
+        self.run_bridge("setup")
+        ticket = self.run_bridge("send", body="Complete later").stdout.strip()
+        worker = {**self.env, "CODEX_THREAD_ID": str(uuid.uuid4())}
+        self.run_bridge("delegate", ticket, worker["CODEX_THREAD_ID"])
+        self.serve(0)
+        marker, = self.state.glob("*/*.stop.*.json")
+        payload = marker.read_bytes()
+        marker.unlink()
+        logs = self.app / "brain" / self.record(ticket, "receipt")["conversation_id"] / ".system_generated/logs"
+        files = [self.state / (ticket + suffix) for suffix in (".request.json", ".receipt.json")]
+        for file in files:
+            os.utime(file, (1, 1))
+        self.assertEqual(json.loads(self.run_bridge("progress", ticket).stdout)[0]["state"], "running")
+        for file in logs.glob("transcript*.jsonl"):
+            os.utime(file, (1, 1))
+        self.assertEqual(json.loads(self.run_bridge("progress", ticket).stdout)[0]["state"], "stalled")
+        result = self.run_bridge("watch", ticket, "--timeout", "0", env=worker, check=False)
+        self.assertNotIn(result.returncode, (0, 75))
+        self.assertEqual(result.stdout, "")
+        self.assertIn(ticket, result.stderr)
+        marker.write_bytes(payload)
+        self.assertEqual(self.run_bridge("watch", ticket, "--timeout", "0", env=worker).stdout,
+                         "Antigravity：\n\n" + REPLY)
+
     def test_setup_preserves_other_settings_and_requires_matching_folder(self):
         missing = self.run_bridge("send", body="hello", check=False)
         self.assertNotEqual(missing.returncode, 0)
